@@ -62,7 +62,8 @@ flowchart LR
 | `feature`, `enhancement` | minor |
 | anything else (`fix`, `docs`, `chore`, `dependencies`, no label) | patch |
 
-Labels are set automatically from Conventional Commit titles.
+Labels are set automatically from Conventional Commit titles. Pull requests from forks are the
+exception, because their token is read-only: set the label by hand before merging.
 
 ## Dependency updates are released automatically
 
