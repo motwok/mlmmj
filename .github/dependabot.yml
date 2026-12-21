@@ -5,8 +5,12 @@ updates:
       - /
       - /web
       - /tests/smoke
-    # Off until go-live; remove to switch on.
-    open-pull-requests-limit: 0
+      - /tests/unit
+    # One pull request for the base image in all Dockerfiles, so one release.
+    groups:
+      debian:
+        patterns:
+          - "debian"
     schedule:
       interval: daily
     cooldown:
@@ -17,8 +21,6 @@ updates:
       prefix: "chore(deps)"
   - package-ecosystem: github-actions
     directory: /
-    # Off until go-live; remove to switch on.
-    open-pull-requests-limit: 0
     schedule:
       interval: daily
     cooldown:
