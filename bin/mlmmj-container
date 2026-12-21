@@ -100,7 +100,7 @@ configure_postfix() {
 
     if [ -n "${MLMMJ_RELAY_USER:-}" ]; then
         pwfile=${MLMMJ_RELAY_PASSWORD_FILE:-}
-        [ -n "$pwfile" ] && [ -r "$pwfile" ] || die "MLMMJ_RELAY_PASSWORD_FILE is not readable"
+        [ -r "$pwfile" ] || die "MLMMJ_RELAY_PASSWORD_FILE is not readable"
         umask 077
         printf '%s %s:%s\n' "$MLMMJ_RELAYHOST" "$MLMMJ_RELAY_USER" "$(head -n 1 "$pwfile")" > "$MAPS/sasl_passwd"
         umask 022
@@ -192,7 +192,7 @@ Precedence: list
 EOF
     chown -R mlmmj:mlmmj "$dir"
     build_maps
-    postfix status > /dev/null 2>&1 && postfix reload > /dev/null 2>&1 || true
+    reload_postfix
     echo "created $addr, owner $owner"
 }
 
@@ -211,9 +211,16 @@ cmd_log() {
     [ ! -f "$log" ] || cat "$log"
 }
 
+# Reloads Postfix if it runs; the maps are read at the next start otherwise.
+reload_postfix() {
+    if postfix status > /dev/null 2>&1; then
+        postfix reload > /dev/null 2>&1 || true
+    fi
+}
+
 cmd_maps() {
     build_maps
-    postfix status > /dev/null 2>&1 && postfix reload > /dev/null 2>&1 || true
+    reload_postfix
 }
 
 cmd_version() {

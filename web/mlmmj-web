@@ -23,7 +23,7 @@ EOF
 cmd_run() {
     [ -n "${MLMMJ_WEB_USER:-}" ] || die "MLMMJ_WEB_USER is not set"
     pwfile=${MLMMJ_WEB_PASSWORD_FILE:-}
-    [ -n "$pwfile" ] && [ -r "$pwfile" ] || die "MLMMJ_WEB_PASSWORD_FILE is not readable"
+    [ -r "$pwfile" ] || die "MLMMJ_WEB_PASSWORD_FILE is not readable"
     case "$MLMMJ_WEB_USER" in
         *:*) die "MLMMJ_WEB_USER must not contain ':'" ;;
     esac
