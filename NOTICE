@@ -1,0 +1,21 @@
+mlmmj container
+Copyright (c) Emmo Emminghaus mo2000 at mo2000 dot de
+
+This program is free software: you can redistribute it and/or modify it under
+the terms of the GNU Affero General Public License as published by the Free
+Software Foundation, either version 3 of the License, or (at your option) any
+later version. See the LICENSE file for the full text.
+
+--------------------------------------------------------------------------------
+Third-party components
+--------------------------------------------------------------------------------
+
+The mail image contains mlmmj (https://codeberg.org/mlmmj/mlmmj), MIT license,
+and Postfix (https://www.postfix.org), IBM Public License 1.0 or Eclipse Public
+License 2.0. The web image contains mlmmj-php-web-admin (part of mlmmj), MIT
+license, the Apache HTTP Server (https://httpd.apache.org), Apache License 2.0,
+and PHP (https://www.php.net), PHP License 3.01. web/tunables.pl is adapted
+from mlmmj-php-web-admin, MIT license. Both images contain the packages of
+their base image (Debian), each under its own license. The source code of
+these packages is available from the Debian package archive
+(https://sources.debian.org) in the versions contained in the images.

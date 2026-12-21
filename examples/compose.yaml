@@ -1,0 +1,44 @@
+services:
+  mlmmj:
+    image: ghcr.io/motwok/mlmmj:latest
+    container_name: mlmmj
+    restart: unless-stopped
+    environment:
+      MLMMJ_RELAYHOST: "[mail.example.org]:587"
+      MLMMJ_RELAY_USER: newsletter@example.org
+      MLMMJ_RELAY_PASSWORD_FILE: /run/secrets/relay_password
+      MLMMJ_RELAY_TLS: encrypt
+      MLMMJ_HOSTNAME: lists.example.org
+    secrets:
+      - relay_password
+    volumes:
+      - lists:/var/spool/mlmmj
+      - queue:/var/spool/postfix
+    # Publish port 25 only if your mail server cannot reach the container over a Docker network.
+    # ports:
+    #   - "2525:25"
+
+  # Optional web interface; keep it on 127.0.0.1 or behind a TLS reverse proxy.
+  mlmmj-web:
+    image: ghcr.io/motwok/mlmmj-web:latest
+    container_name: mlmmj-web
+    restart: unless-stopped
+    environment:
+      MLMMJ_WEB_USER: admin
+      MLMMJ_WEB_PASSWORD_FILE: /run/secrets/web_password
+    secrets:
+      - web_password
+    volumes:
+      - lists:/var/spool/mlmmj
+    ports:
+      - "127.0.0.1:8080:8080"
+
+secrets:
+  relay_password:
+    file: ./relay_password
+  web_password:
+    file: ./web_password
+
+volumes:
+  lists:
+  queue:

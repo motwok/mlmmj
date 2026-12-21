@@ -1,0 +1,49 @@
+#!/bin/sh
+# Entry point of the web interface image.
+set -eu
+
+# MLMMJ_TEST_ROOT is for the unit tests only: a directory that stands in for /.
+ROOT=${MLMMJ_TEST_ROOT:-}
+RUN=$ROOT/run/mlmmj-web
+
+die() {
+    echo "mlmmj-web: $*" >&2
+    exit 1
+}
+
+# Prints "user:bcrypt hash" from the first line of the password file.
+hash_program() {
+    cat <<'EOF'
+$pw = rtrim(fgets(fopen(getenv("MLMMJ_WEB_PASSWORD_FILE"), "r")), "\r\n");
+if ($pw === "") { fwrite(STDERR, "mlmmj-web: empty password\n"); exit(1); }
+echo getenv("MLMMJ_WEB_USER"), ":", password_hash($pw, PASSWORD_BCRYPT), "\n";
+EOF
+}
+
+cmd_run() {
+    [ -n "${MLMMJ_WEB_USER:-}" ] || die "MLMMJ_WEB_USER is not set"
+    pwfile=${MLMMJ_WEB_PASSWORD_FILE:-}
+    [ -n "$pwfile" ] && [ -r "$pwfile" ] || die "MLMMJ_WEB_PASSWORD_FILE is not readable"
+    case "$MLMMJ_WEB_USER" in
+        *:*) die "MLMMJ_WEB_USER must not contain ':'" ;;
+    esac
+    [ -d "$ROOT/var/spool/mlmmj" ] || die "/var/spool/mlmmj is not mounted"
+
+    mkdir -p "$RUN"
+    umask 027
+    MLMMJ_WEB_PASSWORD_FILE=$pwfile php -r "$(hash_program)" > "$RUN/htpasswd"
+    umask 022
+    chown root:mlmmj "$RUN/htpasswd"
+    rm -f "$RUN/httpd.pid"
+    exec "$ROOT/usr/sbin/apache2" -f /etc/mlmmj-web/httpd.conf -DFOREGROUND
+}
+
+case "${1:-run}" in
+    run) cmd_run ;;
+    health) php -r 'exit(@fsockopen("127.0.0.1", 8080) ? 0 : 1);' ;;
+    version)
+        cat "$ROOT/usr/share/mlmmj-web-version"
+        cat "$ROOT/usr/share/mlmmj-web-packages.txt"
+        ;;
+    *) echo "Usage: mlmmj-web [run|health|version]" >&2; exit 2 ;;
+esac

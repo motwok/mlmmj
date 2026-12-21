@@ -1,0 +1,236 @@
+#!/bin/sh
+# Entry point and helper commands of the mlmmj container.
+set -eu
+
+# MLMMJ_TEST_ROOT is for the unit tests only: a directory that stands in for /.
+ROOT=${MLMMJ_TEST_ROOT:-}
+SPOOL=$ROOT/var/spool/mlmmj
+MAPS=$ROOT/etc/postfix/mlmmj
+SKEL=$ROOT/usr/share/mlmmj/text.skel
+BIN=$ROOT/usr/bin
+
+die() {
+    echo "mlmmj-container: $*" >&2
+    exit 1
+}
+
+usage() {
+    cat <<'EOF'
+Usage: mlmmj-container COMMAND
+
+  run                        start Postfix and the mlmmj maintenance (default)
+  health                     exit 0 if Postfix is running
+  create LIST@DOMAIN OWNER [LANG]
+                             create a newsletter: only OWNER may post, every
+                             post is confirmed by OWNER, subscribers sign up
+                             and leave by mail
+  lists                      show the lists and their subscriber count
+  log LIST@DOMAIN            show the subscription log of a list
+  maps                       rebuild the Postfix tables from the lists
+  version                    show the image version and packages
+EOF
+}
+
+# Prints "listdir address" for every address of every list; a list directory is named after its
+# primary address.
+each_address() {
+    for ctl in "$SPOOL"/*/control/listaddress; do
+        [ -f "$ctl" ] || continue
+        dir=${ctl%/control/listaddress}
+        prefix_lines "${dir##*/}" < "$ctl"
+    done
+}
+
+# Prints "PREFIX line" for every non-empty line of stdin.
+prefix_lines() {
+    while IFS= read -r line || [ -n "$line" ]; do
+        [ -z "$line" ] || echo "$1 $line"
+    done
+}
+
+build_maps() {
+    mkdir -p "$MAPS"
+    : > "$MAPS/recipients.new"
+    : > "$MAPS/transport.new"
+    each_address | while read -r dir addr; do
+        echo "$addr OK" >> "$MAPS/recipients.new"
+        echo "$addr mlmmj:$dir" >> "$MAPS/transport.new"
+    done
+    mv "$MAPS/recipients.new" "$MAPS/recipients"
+    mv "$MAPS/transport.new" "$MAPS/transport"
+    postmap "$MAPS/recipients" "$MAPS/transport"
+}
+
+configure_postfix() {
+    [ -n "${MLMMJ_RELAYHOST:-}" ] || die "MLMMJ_RELAYHOST is not set"
+    host=${MLMMJ_HOSTNAME:-$(hostname -f)}
+    tls=${MLMMJ_RELAY_TLS:-may}
+
+    postconf -e \
+        "compatibility_level = 3.6" \
+        "myhostname = $host" \
+        "mydestination =" \
+        "local_recipient_maps =" \
+        "alias_maps =" \
+        "alias_database =" \
+        "inet_interfaces = all" \
+        "inet_protocols = ${MLMMJ_INET_PROTOCOLS:-all}" \
+        "mynetworks = 127.0.0.0/8 [::1]/128" \
+        "recipient_delimiter = +" \
+        "relayhost = $MLMMJ_RELAYHOST" \
+        "transport_maps = hash:$MAPS/transport" \
+        "mlmmj_destination_recipient_limit = 1" \
+        "smtpd_relay_restrictions = permit_mynetworks, check_recipient_access hash:$MAPS/recipients, reject" \
+        "smtpd_recipient_restrictions =" \
+        "smtpd_banner = \$myhostname ESMTP" \
+        "smtp_tls_security_level = $tls" \
+        "smtp_tls_CAfile = /etc/ssl/certs/ca-certificates.crt" \
+        "message_size_limit = ${MLMMJ_MESSAGE_SIZE_LIMIT:-10240000}" \
+        "maillog_file = /dev/stdout"
+
+    if [ -n "${MLMMJ_ALLOWED_CLIENTS:-}" ]; then
+        : > "$MAPS/clients"
+        for net in $(echo "$MLMMJ_ALLOWED_CLIENTS" | tr ',' ' '); do
+            echo "$net OK" >> "$MAPS/clients"
+        done
+        postconf -e "smtpd_client_restrictions = permit_mynetworks, check_client_access cidr:$MAPS/clients, reject"
+    else
+        postconf -e "smtpd_client_restrictions ="
+    fi
+
+    if [ -n "${MLMMJ_RELAY_USER:-}" ]; then
+        pwfile=${MLMMJ_RELAY_PASSWORD_FILE:-}
+        [ -n "$pwfile" ] && [ -r "$pwfile" ] || die "MLMMJ_RELAY_PASSWORD_FILE is not readable"
+        umask 077
+        printf '%s %s:%s\n' "$MLMMJ_RELAYHOST" "$MLMMJ_RELAY_USER" "$(head -n 1 "$pwfile")" > "$MAPS/sasl_passwd"
+        umask 022
+        postmap "$MAPS/sasl_passwd"
+        postconf -e \
+            "smtp_sasl_auth_enable = yes" \
+            "smtp_sasl_password_maps = hash:$MAPS/sasl_passwd" \
+            "smtp_sasl_security_options = noanonymous" \
+            "smtp_sasl_tls_security_options = noanonymous"
+    else
+        postconf -e "smtp_sasl_auth_enable = no"
+    fi
+
+    # shellcheck disable=SC2016
+    postconf -M -e 'mlmmj/unix=mlmmj unix - n n - - pipe flags=ORhu user=mlmmj argv=/usr/local/bin/mlmmj-pipe listdir=${nexthop} sender=${sender} extension=${extension} client=${client_address} queue=${queue_id}'
+    # No chroot: start-fg does not copy files into the chroot.
+    postconf -F -e '*/*/chroot = n'
+}
+
+maintenance_loop() {
+    interval=${MLMMJ_MAINTENANCE_INTERVAL:-7200}
+    while :; do
+        "$BIN/mlmmj-maintd" -F -d "$SPOOL" || echo "mlmmj-container: maintenance failed" >&2
+        sleep "$interval"
+    done
+}
+
+cmd_run() {
+    mkdir -p "$SPOOL" "$MAPS"
+    find "$SPOOL" \( ! -user mlmmj -o ! -group mlmmj \) -exec chown mlmmj:mlmmj {} +
+    configure_postfix
+    build_maps
+    postfix check
+    maintenance_loop &
+    exec postfix start-fg
+}
+
+cmd_create() {
+    [ "$#" -ge 2 ] || die "usage: create LIST@DOMAIN OWNER [LANG]"
+    addr=$(echo "$1" | tr '[:upper:]' '[:lower:]')
+    owner=$2
+    lang=${3:-en}
+    list=${addr%@*}
+    domain=${addr#*@}
+    case "$list" in
+        ''|*[!a-z0-9._-]*) die "invalid list name: $list" ;;
+    esac
+    case "$domain" in
+        ''|*[!a-z0-9.-]*|*.|.*|*..*) die "invalid domain: $domain" ;;
+    esac
+    [ "${domain#*.}" != "$domain" ] || die "invalid domain: $domain"
+    [ "${owner#*@*.}" != "$owner" ] || die "invalid owner address: $owner"
+    [ -d "$SKEL/$lang" ] || die "unknown language: $lang (available: $(cd "$SKEL" && echo *))"
+    dir="$SPOOL/$addr"
+    [ ! -e "$dir" ] || die "list exists: $addr"
+
+    mkdir -p "$SPOOL"
+    answers=$(mktemp)
+    cat > "$answers" <<EOF
+SPOOLDIR='$SPOOL'
+LISTNAME='$addr'
+FQDN='$domain'
+OWNER='$owner'
+TEXTLANG='$lang'
+ADDALIAS='n'
+DO_CHOWN='n'
+CHOWN=''
+ADDCRON='n'
+EOF
+    "$BIN/mlmmj-make-ml" -f "$answers" -L "$addr" -s "$SPOOL" > /dev/null
+    rm -f "$answers"
+
+    ctl="$dir/control"
+    echo "$addr" > "$ctl/listaddress"
+    echo "$owner" > "$ctl/moderators"
+    : > "$ctl/modonlypost"
+    : > "$ctl/moderated"
+    : > "$ctl/ifmodsendonlymodmoderate"
+    : > "$ctl/nodigestsub"
+    : > "$ctl/nonomailsub"
+    : > "$ctl/noget"
+    : > "$ctl/nolistsubsemail"
+    : > "$ctl/notoccdenymails"
+    : > "$ctl/nomodonlydenymails"
+    cat > "$ctl/customheaders" <<EOF
+List-Id: <$list.$domain>
+List-Unsubscribe: <mailto:$list+unsubscribe@$domain>
+Precedence: list
+EOF
+    chown -R mlmmj:mlmmj "$dir"
+    build_maps
+    postfix status > /dev/null 2>&1 && postfix reload > /dev/null 2>&1 || true
+    echo "created $addr, owner $owner"
+}
+
+cmd_lists() {
+    each_address | while read -r dir addr; do
+        n=$("$BIN/mlmmj-list" -L "$SPOOL/$dir" -c 2>/dev/null || echo "?")
+        echo "$addr $n"
+    done
+}
+
+cmd_log() {
+    [ "$#" -eq 1 ] || die "usage: log LIST@DOMAIN"
+    addr=$(echo "$1" | tr '[:upper:]' '[:lower:]')
+    log="$SPOOL/$addr/subscriptions.log"
+    [ -d "${log%/*}" ] || die "no such list: $addr"
+    [ ! -f "$log" ] || cat "$log"
+}
+
+cmd_maps() {
+    build_maps
+    postfix status > /dev/null 2>&1 && postfix reload > /dev/null 2>&1 || true
+}
+
+cmd_version() {
+    cat "$ROOT/usr/share/mlmmj-container-version"
+    cat "$ROOT/usr/share/mlmmj-container-packages.txt"
+}
+
+c=${1:-run}
+[ "$#" -eq 0 ] || shift
+case "$c" in
+    run) cmd_run ;;
+    health) postfix status > /dev/null 2>&1 ;;
+    create) cmd_create "$@" ;;
+    lists) cmd_lists ;;
+    log) cmd_log "$@" ;;
+    maps) cmd_maps ;;
+    version) cmd_version ;;
+    -h|--help|help) usage ;;
+    *) usage >&2; exit 2 ;;
+esac

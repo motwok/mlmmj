@@ -1,0 +1,104 @@
+#!/bin/sh
+# Postfix pipe for mlmmj. Subscription requests and confirmations are written to
+# <listdir>/subscriptions.log (one JSON object per line), then every mail goes to mlmmj-receive.
+# Arguments: listdir=... sender=... extension=... client=... queue=...
+set -u
+
+# MLMMJ_TEST_ROOT is for the unit tests only: a directory that stands in for /.
+ROOT=${MLMMJ_TEST_ROOT:-}
+SPOOL=$ROOT/var/spool/mlmmj
+listdir='' sender='' extension='' client='' queue=''
+for a in "$@"; do
+    case "$a" in
+        listdir=*) listdir=$SPOOL/${a#listdir=} ;;
+        sender=*) sender=${a#sender=} ;;
+        extension=*) extension=${a#extension=} ;;
+        client=*) client=${a#client=} ;;
+        queue=*) queue=${a#queue=} ;;
+    esac
+done
+
+cookies() {
+    for f in "$listdir/$dir"/*; do
+        [ -f "$f" ] && echo "${f##*/}"
+    done
+}
+
+case "$extension" in
+    unsubscribe*) event=unsubscribe-request; dir=unsubconf ;;
+    subscribe*) event=subscribe-request; dir=subconf ;;
+    confunsub-*) event=unsubscribe-confirm; dir=unsubconf; cookie=${extension#confunsub-} ;;
+    confsub-*) event=subscribe-confirm; dir=subconf; cookie=${extension#confsub-} ;;
+    *) exec "$ROOT/usr/bin/mlmmj-receive" -F -L "$listdir" ;;
+esac
+
+mail=$(mktemp) || exit 75
+trap 'rm -f "$mail" "$mail.before"' EXIT
+cat > "$mail" || exit 75
+
+address=
+case "$event" in
+    *-confirm)
+        case "$cookie" in
+            *[!0-9A-Za-z]*) cookie= ;;
+        esac
+        [ -n "$cookie" ] && [ -f "$listdir/$dir/$cookie" ] && address=$(head -n 1 "$listdir/$dir/$cookie")
+        ;;
+    *) cookies > "$mail.before" ;;
+esac
+
+"$ROOT/usr/bin/mlmmj-receive" -F -L "$listdir" < "$mail"
+status=$?
+
+result=
+case "$event" in
+    *-request)
+        # The cookie mlmmj created for this request names the address the confirmation went to.
+        new=$(cookies | grep -vxF -f "$mail.before" | tail -n 1)
+        [ -n "$new" ] && address=$(head -n 1 "$listdir/$dir/$new")
+        if [ -n "$address" ]; then result=confirmation-sent; else result=no-confirmation; fi
+        ;;
+    *)
+        if [ -z "$address" ]; then
+            result=unknown-cookie
+        elif "$ROOT/usr/bin/mlmmj-list" -L "$listdir" | grep -qixF "$address"; then
+            result=subscribed
+        else
+            result=not-subscribed
+        fi
+        ;;
+esac
+
+# Turns the header of the mail into one JSON line.
+log_program() {
+    cat <<'EOF'
+function esc(s) {
+    gsub(/\\/, "\\\\", s); gsub(/"/, "\\\"", s); gsub(/[\001-\037]/, " ", s)
+    return "\"" s "\""
+}
+function keep(line,   name) {
+    name = tolower(line); sub(/:.*/, "", name)
+    if (name == "from" || name == "sender" || name == "message-id" || name == "date") h[name] = line
+}
+{ sub(/\r$/, "") }
+/^$/ { if (cur != "") keep(cur); done = 1; exit }
+/^[ \t]/ { line = $0; sub(/^[ \t]+/, "", line); cur = cur " " line; next }
+{ if (cur != "") keep(cur); cur = $0 }
+END {
+    if (!done && cur != "") keep(cur)
+    for (k in h) { v = h[k]; sub(/^[^:]*:[ \t]*/, "", v); h[k] = v }
+    printf "{\"time\":%s,\"list\":%s,\"event\":%s,\"result\":%s,\"address\":%s,", \
+        esc(time), esc(list), esc(event), esc(result), esc(address)
+    printf "\"smtp_sender\":%s,\"mime_sender\":%s,\"from\":%s,", esc(sender), esc(h["sender"]), esc(h["from"])
+    printf "\"message_id\":%s,\"date\":%s,\"client\":%s,\"queue_id\":%s}\n", \
+        esc(h["message-id"]), esc(h["date"]), esc(client), esc(queue)
+}
+EOF
+}
+
+time=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+awk -v time="$time" -v list="${listdir#"$SPOOL"/}" -v event="$event" -v result="$result" \
+    -v address="$address" -v sender="$sender" -v client="$client" -v queue="$queue" \
+    "$(log_program)" "$mail" >> "$listdir/subscriptions.log"
+
+exit "$status"

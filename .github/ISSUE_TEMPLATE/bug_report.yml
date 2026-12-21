@@ -1,0 +1,62 @@
+name: Bug report
+description: Report something that doesn't work as expected.
+labels:
+  - "bug"
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for taking the time to report a bug! Remove addresses and host names you do not
+        want to make public.
+
+  - type: checkboxes
+    id: preflight
+    attributes:
+      label: Before you start
+      options:
+        - label: I searched existing issues and this isn't a duplicate.
+          required: true
+        - label: This is **not** a security vulnerability (those go through [SECURITY.md](https://github.com/motwok/mlmmj/security/advisories/new), not a public issue).
+          required: true
+
+  - type: textarea
+    id: what-happened
+    attributes:
+      label: What happened?
+      description: What went wrong, and what did you expect instead?
+    validations:
+      required: true
+
+  - type: input
+    id: version
+    attributes:
+      label: Image version
+      description: Image tag or digest.
+      placeholder: e.g. 1.2.3 or sha256:...
+    validations:
+      required: true
+
+  - type: input
+    id: host
+    attributes:
+      label: Host platform and mail server
+      description: Distribution, architecture, Docker version, and the mail server in front of the container.
+      placeholder: e.g. Debian 13 amd64, Docker 28, mailcow 2026-11
+    validations:
+      required: true
+
+  - type: textarea
+    id: logs
+    attributes:
+      label: Environment and container log
+      description: The `MLMMJ_*` variables (without passwords) and the output of `docker logs <container>`.
+      render: text
+    validations:
+      required: false
+
+  - type: textarea
+    id: repro
+    attributes:
+      label: Steps to reproduce
+    validations:
+      required: false

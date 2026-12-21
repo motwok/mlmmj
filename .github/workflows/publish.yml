@@ -1,0 +1,186 @@
+name: Publish
+
+# Pushes the changed images for both platforms, gives an unchanged image the new version tag on its
+# last digest, smoke-tests the pushed images, then moves :latest and publishes the release drafted by
+# Build.
+
+on:
+  workflow_call:
+    inputs:
+      version:
+        required: true
+        type: string
+      previous:
+        required: true
+        type: string
+      mail:
+        required: true
+        type: boolean
+      web:
+        required: true
+        type: boolean
+
+permissions:
+  contents: read
+
+env:
+  MAIL_IMG: ghcr.io/motwok/mlmmj
+  WEB_IMG: ghcr.io/motwok/mlmmj-web
+
+jobs:
+  push:
+    name: Push ${{ matrix.image }} (${{ matrix.arch }})
+    strategy:
+      fail-fast: true
+      matrix:
+        image:
+          - mail
+          - web
+        arch:
+          - amd64
+          - arm64
+    runs-on: ${{ matrix.arch == 'arm64' && 'ubuntu-24.04-arm' || 'ubuntu-24.04' }}
+    permissions:
+      contents: read
+      packages: write
+    env:
+      BUILD: ${{ (matrix.image == 'mail' && inputs.mail) || (matrix.image == 'web' && inputs.web) }}
+      IMG: ${{ matrix.image == 'mail' && 'ghcr.io/motwok/mlmmj' || 'ghcr.io/motwok/mlmmj-web' }}
+      FILE: ${{ matrix.image == 'mail' && 'Dockerfile' || 'web/Dockerfile' }}
+    steps:
+      - uses: actions/checkout@v7
+        if: env.BUILD == 'true'
+      - uses: docker/setup-buildx-action@v4
+        if: env.BUILD == 'true'
+      - uses: docker/login-action@v4
+        if: env.BUILD == 'true'
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Build and push by digest
+        id: build
+        if: env.BUILD == 'true'
+        uses: docker/build-push-action@v7
+        with:
+          context: .
+          file: ${{ env.FILE }}
+          platforms: linux/${{ matrix.arch }}
+          provenance: false
+          build-args: VERSION=${{ inputs.version }}
+          outputs: type=image,name=${{ env.IMG }},push-by-digest=true,name-canonical=true,push=true
+      - name: Keep digest
+        if: env.BUILD == 'true'
+        run: |
+          mkdir -p digests
+          echo "${{ steps.build.outputs.digest }}" > "digests/${{ matrix.image }}-${{ matrix.arch }}"
+      - uses: actions/upload-artifact@v7
+        if: env.BUILD == 'true'
+        with:
+          name: digest-${{ matrix.image }}-${{ matrix.arch }}
+          path: digests
+
+  manifest:
+    name: Version tags
+    needs: push
+    runs-on: ubuntu-24.04
+    permissions:
+      packages: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: digest-*
+          merge-multiple: true
+          path: digests
+      - uses: docker/setup-buildx-action@v4
+      - uses: docker/login-action@v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Create :${{ inputs.version }}
+        env:
+          V: ${{ inputs.version }}
+          PREV: ${{ inputs.previous }}
+          BUILD_MAIL: ${{ inputs.mail }}
+          BUILD_WEB: ${{ inputs.web }}
+        run: |
+          tag() {
+            img=$1 name=$2 built=$3
+            if [ "$built" = true ]; then
+              docker buildx imagetools create -t "$img:$V" \
+                "$img@$(cat "digests/$name-amd64")" "$img@$(cat "digests/$name-arm64")"
+              echo "$img:$V built." >> "$GITHUB_STEP_SUMMARY"
+            else
+              [ -n "$PREV" ] || { echo "::error::$img unchanged but there is no previous release"; exit 1; }
+              docker buildx imagetools create -t "$img:$V" "$img:$PREV"
+              echo "$img:$V is $img:$PREV (unchanged)." >> "$GITHUB_STEP_SUMMARY"
+            fi
+            docker buildx imagetools inspect "$img:$V"
+          }
+          tag "$MAIL_IMG" mail "$BUILD_MAIL"
+          tag "$WEB_IMG" web "$BUILD_WEB"
+
+  smoke:
+    name: Smoke (${{ matrix.arch }})
+    needs: manifest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: amd64
+            runner: ubuntu-24.04
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
+    permissions:
+      contents: read
+      packages: read
+    steps:
+      - uses: actions/checkout@v7
+      - uses: docker/login-action@v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: The pushed images pass the smoke test
+        env:
+          V: ${{ inputs.version }}
+          BUILD_MAIL: ${{ inputs.mail }}
+          BUILD_WEB: ${{ inputs.web }}
+        run: |
+          docker pull "$MAIL_IMG:$V"
+          docker pull "$WEB_IMG:$V"
+          # A rebuilt image reports the new version; an unchanged one keeps the version it was built as.
+          [ "$BUILD_MAIL" != true ] || [ "$(docker run --rm "$MAIL_IMG:$V" version | head -n 1)" = "$V" ]
+          [ "$BUILD_WEB" != true ] || [ "$(docker run --rm "$WEB_IMG:$V" version | head -n 1)" = "$V" ]
+          IMAGE="$MAIL_IMG:$V" WEB_IMAGE="$WEB_IMG:$V" sh tests/smoke/run.sh
+
+  release:
+    name: Release
+    needs: smoke
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+      packages: write
+      pull-requests: read
+    steps:
+      - uses: actions/checkout@v7
+      - uses: docker/setup-buildx-action@v4
+      - uses: docker/login-action@v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Move :latest
+        run: |
+          docker buildx imagetools create -t "$MAIL_IMG:latest" "$MAIL_IMG:${{ inputs.version }}"
+          docker buildx imagetools create -t "$WEB_IMG:latest" "$WEB_IMG:${{ inputs.version }}"
+      - name: Publish release
+        uses: release-drafter/release-drafter@v7
+        with:
+          config-name: release-drafter.yml
+          version: ${{ inputs.version }}
+          publish: true
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

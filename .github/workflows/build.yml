@@ -1,0 +1,174 @@
+name: Build
+
+on:
+  pull_request:
+    branches:
+      - master
+  push:
+    branches:
+      - master
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  smoke:
+    name: Smoke test (${{ matrix.arch }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: amd64
+            runner: ubuntu-24.04
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v7
+      - name: No raw non-ASCII characters in source code
+        run: |
+          ! grep -rnP '[^\x00-\x7F]' bin web tests tools Dockerfile .github
+      - name: Lint shell scripts
+        run: shellcheck -s sh bin/mlmmj-container bin/mlmmj-pipe web/mlmmj-web tests/smoke/run.sh tests/unit/run.sh tools/packages.sh
+      - name: Build images
+        run: |
+          docker build -t mlmmj:test .
+          docker build -f web/Dockerfile -t mlmmj-web:test .
+      - name: Newsletter by mail and web interface, end to end
+        run: IMAGE=mlmmj:test WEB_IMAGE=mlmmj-web:test sh tests/smoke/run.sh
+
+  unit:
+    name: Unit tests and coverage
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+      - name: Build test image
+        run: docker build -t mlmmj-unit tests/unit
+      - name: Unit tests with /bin/sh
+        run: docker run --rm -v "$PWD:/w" -w /w mlmmj-unit sh tests/unit/run.sh
+      - name: Unit tests under kcov
+        run: docker run --rm -v "$PWD:/w" -w /w -e COVERAGE=/w/coverage mlmmj-unit sh tests/unit/run.sh
+      # Line coverage of the scripts must stay at 100 %.
+      - name: Coverage
+        run: |
+          python3 - coverage/kcov-merged/cobertura.xml <<'EOF'
+          import json, os, sys
+          import xml.etree.ElementTree as ET
+          total = covered = 0
+          rows = []
+          for c in ET.parse(sys.argv[1]).iter("class"):
+              lines = list(c.iter("line"))
+              missed = [l.get("number") for l in lines if l.get("hits") == "0"]
+              total += len(lines)
+              covered += len(lines) - len(missed)
+              rows.append("| %s | %d/%d | %s |" % (c.get("filename"), len(lines) - len(missed), len(lines), ", ".join(missed) or "-"))
+          percent = 100.0 * covered / total if total else 0.0
+          report = ["| Script | Lines | Missed |", "|---|---|---|"] + rows + ["", "Total: %.2f %%" % percent]
+          print("\n".join(report))
+          with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as f:
+              f.write("## Coverage\n\n" + "\n".join(report) + "\n")
+          with open("coverage.json", "w") as f:
+              json.dump({"schemaVersion": 1, "label": "coverage", "message": "%g%%" % round(percent, 2),
+                         "color": "brightgreen" if covered == total else "red"}, f)
+          sys.exit(0 if total and covered == total else 1)
+          EOF
+      - uses: actions/upload-artifact@v7
+        with:
+          name: coverage-badge
+          path: coverage.json
+
+  # Shields.io endpoint JSON on the orphan branch badges, one commit, overwritten on each master run.
+  badge:
+    name: Coverage badge
+    needs: unit
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/master'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: coverage-badge
+      - name: Push to branch badges
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          git init -q -b badges
+          git add coverage.json
+          git -c user.name="Emmo Emminghaus" -c user.email="${{ vars.PACKAGES_EMAIL || 'motwok@users.noreply.github.com' }}" \
+            commit -q -m "chore: coverage badge"
+          git push -f "https://x-access-token:${GH_TOKEN}@github.com/${{ github.repository }}" badges
+
+  release:
+    name: Release
+    needs:
+      - smoke
+      - unit
+    # Releases are switched on with the repository variable RELEASE_ENABLED=true.
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/master' && vars.RELEASE_ENABLED == 'true'
+    runs-on: ubuntu-24.04
+    # One release at a time: tag, images and notes must belong to one commit.
+    concurrency:
+      group: release
+      cancel-in-progress: false
+    permissions:
+      contents: write
+      pull-requests: read
+    outputs:
+      release: ${{ steps.changed.outputs.release }}
+      mail: ${{ steps.changed.outputs.mail }}
+      web: ${{ steps.changed.outputs.web }}
+      previous: ${{ steps.changed.outputs.previous }}
+      version: ${{ steps.drafter.outputs.resolved_version }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      # Both images share one version. An image whose files did not change is not rebuilt: its last
+      # release gets the new tag as well, with the same digest, so deployments do not restart it.
+      - name: Images changed since last release?
+        id: changed
+        run: |
+          last=$(git describe --tags --abbrev=0 2>/dev/null || true)
+          changed() {
+            [ -z "$last" ] || ! git diff --quiet "$last" HEAD -- "$@"
+          }
+          mail=false
+          web=false
+          if changed bin Dockerfile packages/mlmmj.txt; then mail=true; fi
+          if changed web packages/web.txt; then web=true; fi
+          release=false
+          if [ "$mail" = true ] || [ "$web" = true ]; then release=true; fi
+          {
+            echo "mail=$mail"
+            echo "web=$web"
+            echo "release=$release"
+            echo "previous=${last#v}"
+          } >> "$GITHUB_OUTPUT"
+          echo "Since ${last:-the beginning}: mail image changed: $mail, web image changed: $web." >> "$GITHUB_STEP_SUMMARY"
+      # The draft gives the version; it is published only after the pushed images passed the smoke test.
+      - name: Draft release
+        id: drafter
+        if: steps.changed.outputs.release == 'true'
+        uses: release-drafter/release-drafter@v7
+        with:
+          config-name: release-drafter.yml
+          publish: false
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+  publish:
+    name: Publish
+    needs: release
+    if: needs.release.outputs.release == 'true'
+    uses: ./.github/workflows/publish.yml
+    permissions:
+      contents: write
+      packages: write
+      pull-requests: read
+    with:
+      version: ${{ needs.release.outputs.version }}
+      previous: ${{ needs.release.outputs.previous }}
+      mail: ${{ needs.release.outputs.mail == 'true' }}
+      web: ${{ needs.release.outputs.web == 'true' }}

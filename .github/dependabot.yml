@@ -1,0 +1,29 @@
+version: 2
+updates:
+  - package-ecosystem: docker
+    directories:
+      - /
+      - /web
+      - /tests/smoke
+    # Off until go-live; remove to switch on.
+    open-pull-requests-limit: 0
+    schedule:
+      interval: daily
+    cooldown:
+      default-days: 3
+    labels:
+      - dependencies
+    commit-message:
+      prefix: "chore(deps)"
+  - package-ecosystem: github-actions
+    directory: /
+    # Off until go-live; remove to switch on.
+    open-pull-requests-limit: 0
+    schedule:
+      interval: daily
+    cooldown:
+      default-days: 3
+    labels:
+      - dependencies
+    commit-message:
+      prefix: "chore(ci)"

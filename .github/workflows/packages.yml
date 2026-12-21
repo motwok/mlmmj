@@ -1,0 +1,124 @@
+name: Package update
+
+# First a cheap check without a build, in each published image: nightly only security updates count,
+# weekly (and when started by hand) every update and any difference to packages/. Only the images
+# with updates are built for both platforms and their package versions written to packages/. On a
+# change a pull request is opened; the merge job (dependabot-automerge.yml) merges it once green, and
+# the merge releases the changed images.
+
+on:
+  schedule:
+    - cron: '17 4 * * *'
+    - cron: '47 4 * * 0'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  pull-requests: write
+  actions: write
+
+
+jobs:
+  packages:
+    name: Record the image packages
+    # Like releases, off until RELEASE_ENABLED=true.
+    if: vars.RELEASE_ENABLED == 'true'
+    runs-on: ubuntu-24.04
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v7
+      - name: Updates for the published images?
+        id: check
+        env:
+          # The nightly schedule looks at security updates only.
+          SECURITY_ONLY: ${{ github.event.schedule == '17 4 * * *' }}
+        run: |
+          if [ "$SECURITY_ONLY" = true ]; then
+            echo "Mode: security updates only." >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "Mode: all updates." >> "$GITHUB_STEP_SUMMARY"
+          fi
+          images=
+          check() {
+            name=$1 img=$2
+            if ! docker pull -q "$img:latest" > /dev/null 2>&1; then
+              echo "$img: not published yet." >> "$GITHUB_STEP_SUMMARY"
+              images="$images $name"
+              return
+            fi
+            upgrades=$(docker run --rm --entrypoint sh "$img:latest" -c \
+              'apt-get update -qq > /dev/null && apt-get -s upgrade | grep "^Inst" || true')
+            recorded=same
+            published=same
+            if [ "$SECURITY_ONLY" = true ]; then
+              upgrades=$(echo "$upgrades" | grep -i -- '-security' || true)
+            else
+              recorded=$(sed -n '/^# linux\/amd64$/,/^# /{/^# /d;p}' "packages/$name.txt" 2>/dev/null || true)
+              published=$(docker run --rm --entrypoint dpkg-query "$img:latest" \
+                -W -f '${Package} ${Version}\n' | LC_ALL=C sort)
+            fi
+            if [ -n "$upgrades" ] || [ "$recorded" != "$published" ]; then
+              images="$images $name"
+              {
+                echo "## $img"
+                echo '```'
+                echo "${upgrades:-packages/$name.txt differs from the published image}"
+                echo '```'
+              } >> "$GITHUB_STEP_SUMMARY"
+            else
+              echo "$img: no package update." >> "$GITHUB_STEP_SUMMARY"
+            fi
+          }
+          check mlmmj ghcr.io/motwok/mlmmj
+          check web ghcr.io/motwok/mlmmj-web
+          echo "images=${images# }" >> "$GITHUB_OUTPUT"
+          if [ -n "$images" ]; then echo "build=true" >> "$GITHUB_OUTPUT"; else echo "build=false" >> "$GITHUB_OUTPUT"; fi
+      - uses: docker/setup-qemu-action@v4
+        if: steps.check.outputs.build == 'true'
+      - uses: docker/setup-buildx-action@v4
+        if: steps.check.outputs.build == 'true'
+      - name: Build the images with updates and list their packages
+        if: steps.check.outputs.build == 'true'
+        env:
+          IMAGES: ${{ steps.check.outputs.images }}
+        run: sh tools/packages.sh
+      - name: Changed?
+        id: diff
+        if: steps.check.outputs.build == 'true'
+        run: |
+          git add -N packages
+          if git diff --quiet -- packages; then
+            echo "changed=false" >> "$GITHUB_OUTPUT"
+            echo "No package changed." >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "changed=true" >> "$GITHUB_OUTPUT"
+            git diff --stat -- packages
+          fi
+      - name: Pull request
+        if: steps.diff.outputs.changed == 'true'
+        run: |
+          git config user.name "Emmo Emminghaus"
+          git config user.email "${{ vars.PACKAGES_EMAIL || 'motwok@users.noreply.github.com' }}"
+          git checkout -B chore/image-packages
+          git add packages
+          git commit -q -m "chore(deps): update image packages"
+          git push -f origin chore/image-packages
+          gh pr view chore/image-packages --json state --jq .state 2>/dev/null | grep -q OPEN ||
+            gh pr create --base master --head chore/image-packages \
+              --title "chore(deps): update image packages" --body "Installed package versions changed." \
+              --label dependencies
+          # Pull request runs of github-actions[bot] wait for approval, and dispatched runs do not
+          # count as required checks, so the run is approved here.
+          sha=$(git rev-parse HEAD)
+          ids=
+          for _ in $(seq 30); do
+            ids=$(gh run list --commit "$sha" --event pull_request --json databaseId,conclusion \
+              --jq '.[] | select(.conclusion == "action_required") | .databaseId')
+            [ -z "$ids" ] || break
+            sleep 10
+          done
+          [ -n "$ids" ] || { echo "::error::no pull request run waiting for approval"; exit 1; }
+          for id in $ids; do
+            gh api -X POST "repos/${{ github.repository }}/actions/runs/$id/approve"
+          done
