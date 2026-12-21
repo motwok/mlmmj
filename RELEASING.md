@@ -58,7 +58,7 @@ flowchart LR
 
 | Labels | Version step |
 |---|---|
-| `breaking`, `major` | major |
+| `breaking` | major |
 | `feature`, `enhancement` | minor |
 | anything else (`fix`, `docs`, `chore`, `dependencies`, no label) | patch |
 

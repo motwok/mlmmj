@@ -177,7 +177,7 @@ jobs:
           docker buildx imagetools create -t "$MAIL_IMG:latest" "$MAIL_IMG:${{ inputs.version }}"
           docker buildx imagetools create -t "$WEB_IMG:latest" "$WEB_IMG:${{ inputs.version }}"
       - name: Publish release
-        uses: release-drafter/release-drafter@v7
+        uses: release-drafter/release-drafter@v8
         with:
           config-name: release-drafter.yml
           version: ${{ inputs.version }}
