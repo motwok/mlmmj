@@ -55,6 +55,16 @@ wait_healthy() {
     docker exec "$1" "$2" health
 }
 
+# The entry is written after mlmmj has handled the mail.
+wait_log() {
+    for _ in $(seq 30); do
+        docker exec "$P-mlmmj" mlmmj-container log "$LIST" | grep "$1" > /dev/null && return
+        sleep 1
+    done
+    echo "not in the subscription log: $1"
+    return 1
+}
+
 docker build -q -t "$P-sink" -f sink.Dockerfile . > /dev/null
 docker network create "$NET" > /dev/null
 docker run -d --name "$P-sink" --network "$NET" --network-alias sink "$P-sink" > /dev/null
@@ -97,11 +107,10 @@ done
 docker exec "$P-mlmmj" mlmmj-container lists | grep -qx "$LIST 1"
 
 step "subscription log: request and confirmation with SMTP sender, Sender and From"
-log=$(docker exec "$P-mlmmj" mlmmj-container log "$LIST")
-echo "$log" | grep '"event":"subscribe-request","result":"confirmation-sent","address":"alice@example.net","smtp_sender":"bounce-alice@example.net","mime_sender":"Secretary <secretary@example.net>","from":"Alice <alice@example.net>","message_id":"<' > /dev/null
-echo "$log" | grep '"event":"subscribe-confirm","result":"subscribed","address":"alice@example.net","smtp_sender":"alice@example.net","mime_sender":"","from":"alice@example.net"' > /dev/null
+wait_log '"event":"subscribe-request","result":"confirmation-sent","address":"alice@example.net","smtp_sender":"bounce-alice@example.net","mime_sender":"Secretary <secretary@example.net>","from":"Alice <alice@example.net>","message_id":"<'
+wait_log '"event":"subscribe-confirm","result":"subscribed","address":"alice@example.net","smtp_sender":"alice@example.net","mime_sender":"","from":"alice@example.net"'
 mail send lists "$MALLORY" news+confsub-0000000000000000@example.org "guess"
-docker exec "$P-mlmmj" mlmmj-container log "$LIST" | grep '"event":"subscribe-confirm","result":"unknown-cookie","address":"","smtp_sender":"mallory@example.net"' > /dev/null
+wait_log '"event":"subscribe-confirm","result":"unknown-cookie","address":"","smtp_sender":"mallory@example.net"'
 
 step "web interface: login required"
 mail http "$WEB/" | head -n 1 | grep -qx 401
@@ -152,8 +161,8 @@ for _ in $(seq 30); do
 done
 docker exec "$P-mlmmj" mlmmj-container lists | grep -qx "$LIST 0"
 
-docker exec "$P-mlmmj" mlmmj-container log "$LIST" | grep '"event":"unsubscribe-request","result":"confirmation-sent","address":"alice@example.net"' > /dev/null
-docker exec "$P-mlmmj" mlmmj-container log "$LIST" | grep '"event":"unsubscribe-confirm","result":"not-subscribed","address":"alice@example.net"' > /dev/null
+wait_log '"event":"unsubscribe-request","result":"confirmation-sent","address":"alice@example.net"'
+wait_log '"event":"unsubscribe-confirm","result":"not-subscribed","address":"alice@example.net"'
 
 step "web interface: add and remove a subscriber"
 web subscribers add bob@example.net
