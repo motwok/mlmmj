@@ -14,8 +14,10 @@ also sends and releases issues by mail. There is an optional web interface for t
 
 - **Web interface:** it is the Debian package `mlmmj-php-web-admin`; its pages are not part of this
   repository. The pages do not state their language, the input fields are not linked to their labels, and
-  the tables have no header cells, so a screen reader may not announce what a field is for. Workaround:
-  edit the files of the list in the volume, see [docs/configuration.md](docs/configuration.md).
+  the tables have no header cells. When you move with Tab, a screen reader announces only "row 6, check box,
+  not checked", not the name of the setting, and the "Remove" buttons do not say which subscriber they
+  remove. Workaround: read the page line by line, where the name comes before the field, or edit the files
+  of the list in the volume, see [docs/configuration.md](docs/configuration.md).
 - **Diagrams:** the documentation contains Mermaid diagrams, which screen readers may not read in a useful
   way. If the text around a diagram does not say the same, please report it.
 - **Language:** the web interface and the documentation are in English only.
@@ -39,9 +41,16 @@ promised time for a fix.
 
 ## Tested environments
 
-No test with a screen reader, a braille display or keyboard-only use has been done so far, and no
-conformance with a standard such as WCAG is claimed. Reports about what works and what does not are
-welcome.
+Tested on 2026-12-22 with the screen reader NVDA 2026.3.3 on Windows 11, using the text it speaks and
+sends to a braille display:
+
+- `mlmmj-container lists` in a console window: read out completely.
+- Web interface in Microsoft Edge, pages for the settings and the subscribers: usable line by line, with the
+  limitations named above.
+
+The page for the texts was not tested. No other screen reader and no physical braille display has been
+tested, and no conformance with a standard such as WCAG is claimed. Reports about what works and what does
+not are welcome.
 
 ## Contributing
 
