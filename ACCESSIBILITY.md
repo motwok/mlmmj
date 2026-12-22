@@ -19,7 +19,7 @@ also sends and releases issues by mail. There is an optional web interface for t
   remove. Workaround: read the page line by line, where the name comes before the field, or edit the files
   of the list in the volume, see [docs/configuration.md](docs/configuration.md).
 - **Diagrams:** the documentation contains Mermaid diagrams, which screen readers may not read in a useful
-  way. If the text around a diagram does not say the same, please report it.
+  way. The text around each diagram says the same; if something is missing there, please report it.
 - **Language:** the web interface and the documentation are in English only.
 
 ## Reporting a barrier

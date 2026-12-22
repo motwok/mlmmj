@@ -47,6 +47,8 @@ sequenceDiagram
   R->>L: mail to news+unsubscribe@ and confirm
 ```
 
+- A reader subscribes with a mail to `news+subscribe@` and has to reply to the confirmation request that
+  comes back. Unsubscribing works the same way with `news+unsubscribe@`.
 - Only the owner may post. Every post waits until the owner releases it by replying, so a forged
   `From:` cannot reach the readers. Posts from anyone else are dropped silently.
 - Every issue carries `List-Id` and `List-Unsubscribe: <mailto:news+unsubscribe@...>`.
