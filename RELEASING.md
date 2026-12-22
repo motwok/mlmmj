@@ -54,6 +54,8 @@ flowchart LR
   T -- fails --> N[no release, :latest unchanged]
 ```
 
+If the smoke test of the pushed images fails, there is no release and `:latest` stays unchanged.
+
 ## Version numbers
 
 | Labels | Version step |
